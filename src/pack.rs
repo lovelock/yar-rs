@@ -238,9 +238,25 @@ impl Packager {
     }
 
     /// Writes a msgpack str (header + body bytes).
+    ///
+    /// The length header mirrors msgpack-c 0.5.9 (`msgpack_pack_raw`), which the
+    /// C Yar stack uses: `< 32` fixstr, `< 65536` `0xda` (str16), otherwise
+    /// `0xdb` (str32). It never emits `0xd9` (str8): rmp's default encoder uses
+    /// str8 for 32..=255, which makes responses differ byte-for-byte from the C
+    /// server even though both decode to the same value.
     pub fn push_string(&mut self, data: &[u8]) -> YarResult<()> {
-        rmp::encode::write_str_len(&mut self.buffer, data.len() as u32)
-            .map_err(|e| YarError::Pack(e.to_string()))?;
+        let len = data.len();
+        if len < 32 {
+            self.buffer.push(0xa0 | len as u8);
+        } else if len < 65536 {
+            self.buffer.push(0xda);
+            self.buffer.extend_from_slice(&(len as u16).to_be_bytes());
+        } else if len <= u32::MAX as usize {
+            self.buffer.push(0xdb);
+            self.buffer.extend_from_slice(&(len as u32).to_be_bytes());
+        } else {
+            return Err(YarError::Pack("string too long for msgpack str32".into()));
+        }
         self.buffer.extend_from_slice(data);
         Ok(())
     }
